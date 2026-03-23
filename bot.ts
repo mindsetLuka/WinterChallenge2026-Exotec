@@ -60,6 +60,47 @@ function buildDM(sources: Pos[]): Int32Array {
   return d;
 }
 
+const MAX_BKT = (W + H) * 2 + 20;
+const bkt: number[][] = [];
+for (let i = 0; i <= MAX_BKT; i++) bkt.push([]);
+
+function wBFS(sources: Pos[], upW: number, downW: number): Int32Array {
+  const d = new Int32Array(W * H).fill(-1);
+  for (let i = 0; i <= MAX_BKT; i++) bkt[i].length = 0;
+
+  for (const p of sources) {
+    if (!inG(p.x, p.y)) continue;
+    const k = p.y * W + p.x;
+    if (d[k] !== -1) continue;
+    d[k] = 0; bkt[0].push(k);
+  }
+
+  for (let dist = 0; dist <= MAX_BKT; dist++) {
+    const q = bkt[dist];
+    for (let i = 0; i < q.length; i++) {
+      const c = q[i];
+      if (d[c] !== dist) continue;
+      const cx = c % W, cy = (c - cx) / W;
+      for (const n of DN) {
+        const dy = DIRS[n].y;
+        const nx = cx + DIRS[n].x, ny = cy + dy;
+        if (!inG(nx, ny) || walls[ny][nx]) continue;
+        const nk = ny * W + nx;
+        let w = 1;
+        if (dy < 0) w = upW;
+        else if (dy > 0) w = downW;
+        const nd = dist + w;
+        if (nd <= MAX_BKT && (d[nk] === -1 || nd < d[nk])) {
+          d[nk] = nd;
+          bkt[nd].push(nk);
+        }
+      }
+    }
+  }
+
+  return d;
+}
+
 function gd(x: number, y: number, dm: Int32Array): number {
   return inG(x, y) ? dm[y * W + x] : -1;
 }
@@ -102,8 +143,8 @@ function moveBody(b: Pos[], nx: number, ny: number, eat: boolean): Pos[] {
 function buildDensity(ps: Pos[]): Int32Array {
   const d = new Int32Array(W * H);
   for (const p of ps) {
-    for (let dy = -3; dy <= 3; dy++) {
-      const maxDx = 3 - Math.abs(dy);
+    for (let dy = -4; dy <= 4; dy++) {
+      const maxDx = 4 - Math.abs(dy);
       for (let dx = -maxDx; dx <= maxDx; dx++) {
         const x = p.x + dx, y = p.y + dy;
         if (inG(x, y)) d[y * W + x]++;
@@ -173,12 +214,12 @@ function evaluate(body: Pos[], dir: string, depth: number): number {
   }
 
   let s = 0;
-  if (eat) s += 2500;
+  if (eat) s += 3000;
   s -= g.fd * 15;
 
   const gh = g.body[0];
   const dd = gd(gh.x, gh.y, evDM);
-  if (dd >= 0) s += Math.max(0, 400 - dd * 10);
+  if (dd >= 0) s += Math.max(0, 500 - dd * 8);
   else if (evPS.size > 0) s -= 100;
 
   if (depth < MAX_DEPTH) {
@@ -198,15 +239,33 @@ function evaluate(body: Pos[], dir: string, depth: number): number {
     }
     s += mob * 12;
 
+    if (mob === 0) s -= 300;
+
     if (inG(gh.x, gh.y)) {
       s += evDensity[gh.y * W + gh.x] * 8;
 
       if (inG(gh.x, gh.y + 1) && walls[gh.y + 1][gh.x]) {
-        s += 25;
+        s += 30;
       }
 
       const oppD = evOppDM[gh.y * W + gh.x];
-      if (oppD >= 0 && oppD <= 2) s -= 20;
+      if (oppD >= 0 && oppD <= 2) s -= 25;
+    }
+
+    for (const d2 of DN) {
+      if (d2 === OPP[dir]) continue;
+      const mx = gh.x + DIRS[d2].x, my = gh.y + DIRS[d2].y;
+      if (inG(mx, my) && evPS.has(sk(mx, my))) {
+        s += 600;
+      }
+      if (inG(mx, my) && !walls[my][mx]) {
+        for (const d3 of DN) {
+          const mx2 = mx + DIRS[d3].x, my2 = my + DIRS[d3].y;
+          if (inG(mx2, my2) && evPS.has(sk(mx2, my2))) {
+            s += 200;
+          }
+        }
+      }
     }
   }
 
@@ -245,7 +304,8 @@ while (true) {
   const oppDM = oppHeads.length > 0 ? buildDM(oppHeads) : new Int32Array(W * H).fill(9999);
 
   const psDensity = buildDensity(psList);
-  const globalDM = buildDM(psList);
+
+  const globalDM = wBFS(psList, 1, 2);
 
   const cmds: string[] = [];
   const claimed = new Set<string>();
@@ -293,7 +353,8 @@ while (true) {
       return myD >= 0 && (oppD < 0 || oppD >= 9999 || myD <= oppD + 2);
     });
     const dmSource = priority.length > 0 ? priority : unclaimed.length > 0 ? unclaimed : psList;
-    const dm = buildDM(dmSource);
+
+    const dm = wBFS(dmSource, 1, 2);
 
     evPS = psSet;
     evOB = ob;
