@@ -36,10 +36,15 @@ function facing(b: Pos[]): string | null {
   return null;
 }
 
-function buildDM(ps: Pos[]): Int32Array {
+function buildDM(sources: Pos[]): Int32Array {
   const d = new Int32Array(W * H).fill(-1);
   const q: number[] = [];
-  for (const p of ps) { const k = p.y * W + p.x; d[k] = 0; q.push(k); }
+  for (const p of sources) {
+    if (!inG(p.x, p.y)) continue;
+    const k = p.y * W + p.x;
+    if (d[k] !== -1) continue;
+    d[k] = 0; q.push(k);
+  }
   let qi = 0;
   while (qi < q.length) {
     const c = q[qi++];
@@ -94,14 +99,30 @@ function moveBody(b: Pos[], nx: number, ny: number, eat: boolean): Pos[] {
   return r;
 }
 
-const MAX_DEPTH = 2;
-const DISCOUNT = 0.65;
+function buildDensity(ps: Pos[]): Int32Array {
+  const d = new Int32Array(W * H);
+  for (const p of ps) {
+    for (let dy = -3; dy <= 3; dy++) {
+      const maxDx = 3 - Math.abs(dy);
+      for (let dx = -maxDx; dx <= maxDx; dx++) {
+        const x = p.x + dx, y = p.y + dy;
+        if (inG(x, y)) d[y * W + x]++;
+      }
+    }
+  }
+  return d;
+}
 
-function evaluate(
-  body: Pos[], dir: string,
-  ps: Set<string>, ob: Set<string>, dm: Int32Array,
-  depth: number
-): number {
+let evPS: Set<string>;
+let evOB: Set<string>;
+let evDM: Int32Array;
+let evOppDM: Int32Array;
+let evDensity: Int32Array;
+
+const MAX_DEPTH = 3;
+const DISCOUNT = 0.55;
+
+function evaluate(body: Pos[], dir: string, depth: number): number {
   const f = facing(body);
   if (f && dir === OPP[f]) return -Infinity;
 
@@ -112,13 +133,13 @@ function evaluate(
 
   if (!inG(nx, ny)) {
     const nb = moveBody(body, nx, ny, false);
-    const g = simFall(nb, ps, ob);
+    const g = simFall(nb, evPS, evOB);
     if (!g.ok) return -90000;
     let s = -300 - g.fd * 15;
     if (depth < MAX_DEPTH) {
       let best = -Infinity;
       for (const d2 of DN) {
-        const v = evaluate(g.body, d2, ps, ob, dm, depth + 1);
+        const v = evaluate(g.body, d2, depth + 1);
         if (v > best) best = v;
       }
       if (best > -Infinity) s += best * DISCOUNT;
@@ -128,10 +149,10 @@ function evaluate(
 
   if (walls[ny][nx]) return body.length <= 3 ? -100000 : -50000;
 
-  const eat = ps.has(nk);
+  const eat = evPS.has(nk);
   const tailKey = sk(body[body.length - 1].x, body[body.length - 1].y);
   const selfHit = eat ? bodyHas(body, nk) : (bodyHas(body, nk) && nk !== tailKey);
-  const oppHit = ob.has(nk);
+  const oppHit = evOB.has(nk);
 
   if (selfHit || oppHit) {
     if (eat) {
@@ -143,27 +164,27 @@ function evaluate(
   const nb = moveBody(body, nx, ny, eat);
 
   let ate: string | null = null;
-  if (eat) { ate = nk; ps.delete(ate); }
+  if (eat) { ate = nk; evPS.delete(ate); }
 
-  const g = simFall(nb, ps, ob);
+  const g = simFall(nb, evPS, evOB);
   if (!g.ok) {
-    if (ate) ps.add(ate);
+    if (ate) evPS.add(ate);
     return -90000;
   }
 
   let s = 0;
-  if (eat) s += 2000;
+  if (eat) s += 2500;
   s -= g.fd * 15;
 
   const gh = g.body[0];
-  const dd = gd(gh.x, gh.y, dm);
+  const dd = gd(gh.x, gh.y, evDM);
   if (dd >= 0) s += Math.max(0, 400 - dd * 10);
-  else if (ps.size > 0) s -= 100;
+  else if (evPS.size > 0) s -= 100;
 
   if (depth < MAX_DEPTH) {
     let best = -Infinity;
     for (const d2 of DN) {
-      const v = evaluate(g.body, d2, ps, ob, dm, depth + 1);
+      const v = evaluate(g.body, d2, depth + 1);
       if (v > best) best = v;
     }
     if (best > -Infinity) s += best * DISCOUNT;
@@ -173,12 +194,23 @@ function evaluate(
     for (const d2 of DN) {
       if (d2 === OPP[dir]) continue;
       const mx = gh.x + DIRS[d2].x, my = gh.y + DIRS[d2].y;
-      if (inG(mx, my) && !walls[my][mx] && !nbSet.has(sk(mx, my)) && !ob.has(sk(mx, my))) mob++;
+      if (inG(mx, my) && !walls[my][mx] && !nbSet.has(sk(mx, my)) && !evOB.has(sk(mx, my))) mob++;
     }
     s += mob * 12;
+
+    if (inG(gh.x, gh.y)) {
+      s += evDensity[gh.y * W + gh.x] * 8;
+
+      if (inG(gh.x, gh.y + 1) && walls[gh.y + 1][gh.x]) {
+        s += 25;
+      }
+
+      const oppD = evOppDM[gh.y * W + gh.x];
+      if (oppD >= 0 && oppD <= 2) s -= 20;
+    }
   }
 
-  if (ate) ps.add(ate);
+  if (ate) evPS.add(ate);
   return s;
 }
 
@@ -205,7 +237,16 @@ while (true) {
     snakes.set(id, body);
   }
 
+  const oppHeads: Pos[] = [];
+  for (const oid of oppIds) {
+    const ob = snakes.get(oid);
+    if (ob) oppHeads.push(ob[0]);
+  }
+  const oppDM = oppHeads.length > 0 ? buildDM(oppHeads) : new Int32Array(W * H).fill(9999);
+
+  const psDensity = buildDensity(psList);
   const globalDM = buildDM(psList);
+
   const cmds: string[] = [];
   const claimed = new Set<string>();
   const moved = new Map<number, Pos[]>();
@@ -226,39 +267,61 @@ while (true) {
     for (const [oid, obody] of snakes) {
       if (oid === sid) continue;
       const actual = moved.get(oid) || obody;
-      for (const p of actual) ob.add(sk(p.x, p.y));
+
+      let willEat = false;
+      const isOpp = oppIds.indexOf(oid) !== -1;
+      if (isOpp) {
+        const oh = actual[0];
+        for (const dd of DN) {
+          if (psSet.has(sk(oh.x + DIRS[dd].x, oh.y + DIRS[dd].y))) {
+            willEat = true; break;
+          }
+        }
+      }
+
+      for (let i = 0; i < actual.length; i++) {
+        if (i === actual.length - 1 && !willEat && isOpp) continue;
+        ob.add(sk(actual[i].x, actual[i].y));
+      }
     }
 
-    const localPsList = psList.filter(p => !claimed.has(sk(p.x, p.y)));
-    const dm = localPsList.length > 0 ? buildDM(localPsList) : globalDM;
+    const myHeadDM = buildDM([head]);
+    const unclaimed = psList.filter(p => !claimed.has(sk(p.x, p.y)));
+    const priority = unclaimed.filter(p => {
+      const myD = myHeadDM[p.y * W + p.x];
+      const oppD = oppDM[p.y * W + p.x];
+      return myD >= 0 && (oppD < 0 || oppD >= 9999 || myD <= oppD + 2);
+    });
+    const dmSource = priority.length > 0 ? priority : unclaimed.length > 0 ? unclaimed : psList;
+    const dm = buildDM(dmSource);
+
+    evPS = psSet;
+    evOB = ob;
+    evDM = dm;
+    evOppDM = oppDM;
+    evDensity = psDensity;
 
     let bestDir = '', bestScore = -Infinity;
 
     for (const dir of DN) {
       if (face && dir === OPP[face]) continue;
 
-      let score = evaluate(body, dir, psSet, ob, dm, 0);
+      let score = evaluate(body, dir, 0);
 
       const dd = DIRS[dir];
       const nx = head.x + dd.x, ny = head.y + dd.y;
-      const nk = sk(nx, ny);
-
-      if (inG(nx, ny) && !psSet.has(nk)) {
+      if (inG(nx, ny) && !psSet.has(sk(nx, ny))) {
         for (const oid of oppIds) {
           const oBody = snakes.get(oid);
           if (!oBody) continue;
           const oh = oBody[0];
           for (const od of DN) {
             if (oh.x + DIRS[od].x === nx && oh.y + DIRS[od].y === ny) {
-              score -= 50;
+              score -= 60;
               break;
             }
           }
         }
-      }
-
-      if (inG(nx, ny) && claimed.has(nk) && psSet.has(nk)) {
-        score -= 400;
       }
 
       if (score > bestScore) { bestScore = score; bestDir = dir; }
