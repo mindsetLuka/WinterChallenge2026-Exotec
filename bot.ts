@@ -60,44 +60,83 @@ function buildDM(sources: Pos[]): Int32Array {
   return d;
 }
 
-const MAX_BKT = (W + H) * 2 + 20;
-const bkt: number[][] = [];
-for (let i = 0; i <= MAX_BKT; i++) bkt.push([]);
-
-function wBFS(sources: Pos[], upW: number, downW: number): Int32Array {
+function fwdGravBFS(sources: Pos[], psSet: Set<string>): Int32Array {
   const d = new Int32Array(W * H).fill(-1);
-  for (let i = 0; i <= MAX_BKT; i++) bkt[i].length = 0;
-
+  const q: number[] = [];
   for (const p of sources) {
     if (!inG(p.x, p.y)) continue;
     const k = p.y * W + p.x;
     if (d[k] !== -1) continue;
-    d[k] = 0; bkt[0].push(k);
+    d[k] = 0; q.push(k);
   }
+  let qi = 0;
+  while (qi < q.length) {
+    const c = q[qi++];
+    const cx = c % W, cy = (c - cx) / W, nd = d[c] + 1;
+    for (const n of DN) {
+      let nx = cx + DIRS[n].x, ny = cy + DIRS[n].y;
+      if (!inG(nx, ny) || walls[ny][nx]) continue;
+      if (n !== 'UP') {
+        while (ny + 1 < H && !walls[ny + 1][nx] && !psSet.has(sk(nx, ny + 1))) ny++;
+        if (ny + 1 >= H) continue;
+      }
+      const nk = ny * W + nx;
+      if (d[nk] !== -1) continue;
+      d[nk] = nd; q.push(nk);
+    }
+  }
+  return d;
+}
 
-  for (let dist = 0; dist <= MAX_BKT; dist++) {
-    const q = bkt[dist];
-    for (let i = 0; i < q.length; i++) {
-      const c = q[i];
-      if (d[c] !== dist) continue;
-      const cx = c % W, cy = (c - cx) / W;
-      for (const n of DN) {
-        const dy = DIRS[n].y;
-        const nx = cx + DIRS[n].x, ny = cy + dy;
-        if (!inG(nx, ny) || walls[ny][nx]) continue;
-        const nk = ny * W + nx;
-        let w = 1;
-        if (dy < 0) w = upW;
-        else if (dy > 0) w = downW;
-        const nd = dist + w;
-        if (nd <= MAX_BKT && (d[nk] === -1 || nd < d[nk])) {
-          d[nk] = nd;
-          bkt[nd].push(nk);
-        }
+function revGravBFS(sources: Pos[], psSet: Set<string>): Int32Array {
+  const d = new Int32Array(W * H).fill(-1);
+  const q: number[] = [];
+  for (const p of sources) {
+    if (!inG(p.x, p.y)) continue;
+    const k = p.y * W + p.x;
+    if (d[k] !== -1) continue;
+    d[k] = 0; q.push(k);
+  }
+  let qi = 0;
+  while (qi < q.length) {
+    const c = q[qi++];
+    const ax = c % W, ay = (c - ax) / W, nd = d[c] + 1;
+
+    if (ay + 1 < H && !walls[ay + 1][ax]) {
+      const bk = (ay + 1) * W + ax;
+      if (d[bk] === -1) { d[bk] = nd; q.push(bk); }
+    }
+
+    const aSup = (ay + 1 < H && (walls[ay + 1][ax] || psSet.has(sk(ax, ay + 1))))
+      || psSet.has(sk(ax, ay));
+
+    if (!aSup) continue;
+
+    if (ay > 0 && !walls[ay - 1][ax]) {
+      const bk = (ay - 1) * W + ax;
+      if (d[bk] === -1) { d[bk] = nd; q.push(bk); }
+    }
+
+    if (ax + 1 < W) {
+      for (let by = ay; by >= 0; by--) {
+        if (walls[by][ax]) break;
+        if (walls[by][ax + 1]) break;
+        if (by < ay && psSet.has(sk(ax, by + 1))) break;
+        const bk = by * W + (ax + 1);
+        if (d[bk] === -1) { d[bk] = nd; q.push(bk); }
+      }
+    }
+
+    if (ax > 0) {
+      for (let by = ay; by >= 0; by--) {
+        if (walls[by][ax]) break;
+        if (walls[by][ax - 1]) break;
+        if (by < ay && psSet.has(sk(ax, by + 1))) break;
+        const bk = by * W + (ax - 1);
+        if (d[bk] === -1) { d[bk] = nd; q.push(bk); }
       }
     }
   }
-
   return d;
 }
 
@@ -238,7 +277,6 @@ function evaluate(body: Pos[], dir: string, depth: number): number {
       if (inG(mx, my) && !walls[my][mx] && !nbSet.has(sk(mx, my)) && !evOB.has(sk(mx, my))) mob++;
     }
     s += mob * 12;
-
     if (mob === 0) s -= 300;
 
     if (inG(gh.x, gh.y)) {
@@ -301,11 +339,11 @@ while (true) {
     const ob = snakes.get(oid);
     if (ob) oppHeads.push(ob[0]);
   }
-  const oppDM = oppHeads.length > 0 ? buildDM(oppHeads) : new Int32Array(W * H).fill(9999);
+
+  const oppFwdDM = oppHeads.length > 0 ? fwdGravBFS(oppHeads, psSet) : new Int32Array(W * H).fill(9999);
 
   const psDensity = buildDensity(psList);
-
-  const globalDM = wBFS(psList, 1, 2);
+  const globalDM = revGravBFS(psList, psSet);
 
   const cmds: string[] = [];
   const claimed = new Set<string>();
@@ -345,21 +383,21 @@ while (true) {
       }
     }
 
-    const myHeadDM = buildDM([head]);
+    const myFwdDM = fwdGravBFS([head], psSet);
     const unclaimed = psList.filter(p => !claimed.has(sk(p.x, p.y)));
     const priority = unclaimed.filter(p => {
-      const myD = myHeadDM[p.y * W + p.x];
-      const oppD = oppDM[p.y * W + p.x];
+      const myD = myFwdDM[p.y * W + p.x];
+      const oppD = oppFwdDM[p.y * W + p.x];
       return myD >= 0 && (oppD < 0 || oppD >= 9999 || myD <= oppD + 2);
     });
     const dmSource = priority.length > 0 ? priority : unclaimed.length > 0 ? unclaimed : psList;
 
-    const dm = wBFS(dmSource, 1, 2);
+    const dm = revGravBFS(dmSource, psSet);
 
     evPS = psSet;
     evOB = ob;
     evDM = dm;
-    evOppDM = oppDM;
+    evOppDM = oppFwdDM;
     evDensity = psDensity;
 
     let bestDir = '', bestScore = -Infinity;
