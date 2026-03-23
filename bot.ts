@@ -1,322 +1,285 @@
 declare function readline(): string;
 
-interface Pos {
-  x: number;
-  y: number;
-}
+interface Pos { x: number; y: number }
 
-const DIR_OFFSETS: Record<string, Pos> = {
+const DIRS: Record<string, Pos> = {
   UP: { x: 0, y: -1 },
   DOWN: { x: 0, y: 1 },
   LEFT: { x: -1, y: 0 },
   RIGHT: { x: 1, y: 0 },
 };
-
-const DIR_NAMES = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
-
-const OPPOSITE: Record<string, string> = {
-  UP: 'DOWN',
-  DOWN: 'UP',
-  LEFT: 'RIGHT',
-  RIGHT: 'LEFT',
-};
+const DN = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
+const OPP: Record<string, string> = { UP: 'DOWN', DOWN: 'UP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
 
 const myId = parseInt(readline());
 const W = parseInt(readline());
 const H = parseInt(readline());
-
 const walls: boolean[][] = [];
 for (let y = 0; y < H; y++) {
-  const row = readline();
+  const r = readline();
   walls[y] = [];
-  for (let x = 0; x < W; x++) {
-    walls[y][x] = row[x] === '#';
-  }
+  for (let x = 0; x < W; x++) walls[y][x] = r[x] === '#';
 }
-
-const botsPerPlayer = parseInt(readline());
+const BPP = parseInt(readline());
 const myIds: number[] = [];
-for (let i = 0; i < botsPerPlayer; i++) myIds.push(parseInt(readline()));
+for (let i = 0; i < BPP; i++) myIds.push(parseInt(readline()));
 const oppIds: number[] = [];
-for (let i = 0; i < botsPerPlayer; i++) oppIds.push(parseInt(readline()));
+for (let i = 0; i < BPP; i++) oppIds.push(parseInt(readline()));
 
-function sk(x: number, y: number): string {
-  return `${x},${y}`;
-}
+function sk(x: number, y: number): string { return `${x},${y}`; }
+function inG(x: number, y: number): boolean { return x >= 0 && x < W && y >= 0 && y < H; }
 
-function inGrid(x: number, y: number): boolean {
-  return x >= 0 && x < W && y >= 0 && y < H;
-}
-
-function getFacing(body: Pos[]): string | null {
-  if (body.length < 2) return null;
-  const dx = body[0].x - body[1].x;
-  const dy = body[0].y - body[1].y;
-  for (const name of DIR_NAMES) {
-    if (DIR_OFFSETS[name].x === dx && DIR_OFFSETS[name].y === dy) return name;
-  }
+function facing(b: Pos[]): string | null {
+  if (b.length < 2) return null;
+  const dx = b[0].x - b[1].x, dy = b[0].y - b[1].y;
+  for (const n of DN) if (DIRS[n].x === dx && DIRS[n].y === dy) return n;
   return null;
 }
 
-function buildDistMap(psList: Pos[]): Int32Array {
-  const dist = new Int32Array(W * H).fill(-1);
-  const qx: Int16Array = new Int16Array(W * H);
-  const qy: Int16Array = new Int16Array(W * H);
-  let qHead = 0;
-  let qTail = 0;
-
-  for (const ps of psList) {
-    dist[ps.y * W + ps.x] = 0;
-    qx[qTail] = ps.x;
-    qy[qTail] = ps.y;
-    qTail++;
-  }
-
-  while (qHead < qTail) {
-    const cx = qx[qHead];
-    const cy = qy[qHead];
-    qHead++;
-    const nd = dist[cy * W + cx] + 1;
-
-    for (const name of DIR_NAMES) {
-      const d = DIR_OFFSETS[name];
-      const nx = cx + d.x;
-      const ny = cy + d.y;
-      if (!inGrid(nx, ny) || walls[ny][nx]) continue;
-      const idx = ny * W + nx;
-      if (dist[idx] !== -1) continue;
-      dist[idx] = nd;
-      qx[qTail] = nx;
-      qy[qTail] = ny;
-      qTail++;
+function buildDM(ps: Pos[]): Int32Array {
+  const d = new Int32Array(W * H).fill(-1);
+  const q: number[] = [];
+  for (const p of ps) { const k = p.y * W + p.x; d[k] = 0; q.push(k); }
+  let qi = 0;
+  while (qi < q.length) {
+    const c = q[qi++];
+    const cx = c % W, cy = (c - cx) / W, nd = d[c] + 1;
+    for (const n of DN) {
+      const nx = cx + DIRS[n].x, ny = cy + DIRS[n].y;
+      if (!inG(nx, ny) || walls[ny][nx]) continue;
+      const nk = ny * W + nx;
+      if (d[nk] !== -1) continue;
+      d[nk] = nd; q.push(nk);
     }
   }
-
-  return dist;
+  return d;
 }
 
-function getDist(x: number, y: number, dm: Int32Array): number {
-  if (!inGrid(x, y)) return -1;
-  return dm[y * W + x];
+function gd(x: number, y: number, dm: Int32Array): number {
+  return inG(x, y) ? dm[y * W + x] : -1;
 }
 
-function isBodySupported(
-  body: Pos[],
-  psSet: Set<string>,
-  supportSet: Set<string>
-): boolean {
-  for (const p of body) {
-    const bx = p.x;
-    const by = p.y + 1;
-    if (inGrid(bx, by)) {
-      if (walls[by][bx]) return true;
-      const bk = sk(bx, by);
-      if (psSet.has(bk) || supportSet.has(bk)) return true;
+interface FallResult { ok: boolean; body: Pos[]; fd: number }
+
+function simFall(body: Pos[], ps: Set<string>, sup: Set<string>): FallResult {
+  for (let fd = 0; fd <= H + 2; fd++) {
+    let supported = false, allOut = true;
+    for (let i = 0; i < body.length; i++) {
+      const py = body[i].y + fd;
+      if (py < H + 1) allOut = false;
+      const bx = body[i].x, by = py + 1;
+      if (inG(bx, by)) {
+        if (walls[by][bx]) { supported = true; break; }
+        const k = sk(bx, by);
+        if (ps.has(k) || sup.has(k)) { supported = true; break; }
+      }
     }
+    if (supported) {
+      return { ok: true, body: fd === 0 ? body : body.map(p => ({ x: p.x, y: p.y + fd })), fd };
+    }
+    if (allOut) return { ok: false, body, fd };
   }
+  return { ok: false, body, fd: H + 3 };
+}
+
+function bodyHas(b: Pos[], key: string): boolean {
+  for (const p of b) if (sk(p.x, p.y) === key) return true;
   return false;
 }
 
-function simulateFall(
-  body: Pos[],
-  psSet: Set<string>,
-  supportSet: Set<string>
-): { alive: boolean; body: Pos[]; fallDist: number } {
-  let cur = body;
-  let fallDist = 0;
-  const maxFall = H + 5;
+function moveBody(b: Pos[], nx: number, ny: number, eat: boolean): Pos[] {
+  const r: Pos[] = [{ x: nx, y: ny }];
+  const len = eat ? b.length : b.length - 1;
+  for (let i = 0; i < len; i++) r.push(b[i]);
+  return r;
+}
 
-  while (!isBodySupported(cur, psSet, supportSet)) {
-    cur = cur.map(p => ({ x: p.x, y: p.y + 1 }));
-    fallDist++;
-    if (cur.every(p => p.y >= H + 1) || fallDist > maxFall) {
-      return { alive: false, body: cur, fallDist };
+const MAX_DEPTH = 2;
+const DISCOUNT = 0.65;
+
+function evaluate(
+  body: Pos[], dir: string,
+  ps: Set<string>, ob: Set<string>, dm: Int32Array,
+  depth: number
+): number {
+  const f = facing(body);
+  if (f && dir === OPP[f]) return -Infinity;
+
+  const head = body[0];
+  const d = DIRS[dir];
+  const nx = head.x + d.x, ny = head.y + d.y;
+  const nk = sk(nx, ny);
+
+  if (!inG(nx, ny)) {
+    const nb = moveBody(body, nx, ny, false);
+    const g = simFall(nb, ps, ob);
+    if (!g.ok) return -90000;
+    let s = -300 - g.fd * 15;
+    if (depth < MAX_DEPTH) {
+      let best = -Infinity;
+      for (const d2 of DN) {
+        const v = evaluate(g.body, d2, ps, ob, dm, depth + 1);
+        if (v > best) best = v;
+      }
+      if (best > -Infinity) s += best * DISCOUNT;
     }
+    return s;
   }
 
-  return { alive: true, body: cur, fallDist };
+  if (walls[ny][nx]) return body.length <= 3 ? -100000 : -50000;
+
+  const eat = ps.has(nk);
+  const tailKey = sk(body[body.length - 1].x, body[body.length - 1].y);
+  const selfHit = eat ? bodyHas(body, nk) : (bodyHas(body, nk) && nk !== tailKey);
+  const oppHit = ob.has(nk);
+
+  if (selfHit || oppHit) {
+    if (eat) {
+      return (body.length + 1) <= 3 ? -100000 : -500;
+    }
+    return body.length <= 3 ? -100000 : -50000;
+  }
+
+  const nb = moveBody(body, nx, ny, eat);
+
+  let ate: string | null = null;
+  if (eat) { ate = nk; ps.delete(ate); }
+
+  const g = simFall(nb, ps, ob);
+  if (!g.ok) {
+    if (ate) ps.add(ate);
+    return -90000;
+  }
+
+  let s = 0;
+  if (eat) s += 2000;
+  s -= g.fd * 15;
+
+  const gh = g.body[0];
+  const dd = gd(gh.x, gh.y, dm);
+  if (dd >= 0) s += Math.max(0, 400 - dd * 10);
+  else if (ps.size > 0) s -= 100;
+
+  if (depth < MAX_DEPTH) {
+    let best = -Infinity;
+    for (const d2 of DN) {
+      const v = evaluate(g.body, d2, ps, ob, dm, depth + 1);
+      if (v > best) best = v;
+    }
+    if (best > -Infinity) s += best * DISCOUNT;
+  } else {
+    const nbSet = new Set(g.body.map(p => sk(p.x, p.y)));
+    let mob = 0;
+    for (const d2 of DN) {
+      if (d2 === OPP[dir]) continue;
+      const mx = gh.x + DIRS[d2].x, my = gh.y + DIRS[d2].y;
+      if (inG(mx, my) && !walls[my][mx] && !nbSet.has(sk(mx, my)) && !ob.has(sk(mx, my))) mob++;
+    }
+    s += mob * 12;
+  }
+
+  if (ate) ps.add(ate);
+  return s;
 }
 
 while (true) {
-  const psCount = parseInt(readline());
+  const psc = parseInt(readline());
   const psList: Pos[] = [];
   const psSet = new Set<string>();
-
-  for (let i = 0; i < psCount; i++) {
+  for (let i = 0; i < psc; i++) {
     const [sx, sy] = readline().split(' ');
-    const p: Pos = { x: parseInt(sx), y: parseInt(sy) };
+    const p = { x: parseInt(sx), y: parseInt(sy) };
     psList.push(p);
     psSet.add(sk(p.x, p.y));
   }
 
-  const snakeCount = parseInt(readline());
+  const sc = parseInt(readline());
   const snakes = new Map<number, Pos[]>();
-  const allBodySet = new Set<string>();
-
-  for (let i = 0; i < snakeCount; i++) {
+  for (let i = 0; i < sc; i++) {
     const parts = readline().split(' ');
     const id = parseInt(parts[0]);
-    const body = parts[1].split(':').map(s => {
-      const [a, b] = s.split(',');
+    const body = parts[1].split(':').map(seg => {
+      const [a, b] = seg.split(',');
       return { x: parseInt(a), y: parseInt(b) };
     });
     snakes.set(id, body);
-    for (const p of body) allBodySet.add(sk(p.x, p.y));
   }
 
-  const dm = buildDistMap(psList);
-  const commands: string[] = [];
-  const claimedPS = new Set<string>();
+  const globalDM = buildDM(psList);
+  const cmds: string[] = [];
+  const claimed = new Set<string>();
+  const moved = new Map<number, Pos[]>();
 
-  const myAlive = myIds.filter(id => snakes.has(id));
-  myAlive.sort((a, b) => {
-    const ha = snakes.get(a)![0];
-    const hb = snakes.get(b)![0];
-    const da = getDist(ha.x, ha.y, dm);
-    const db = getDist(hb.x, hb.y, dm);
+  const alive = myIds.filter(id => snakes.has(id));
+  alive.sort((a, b) => {
+    const ha = snakes.get(a)![0], hb = snakes.get(b)![0];
+    const da = gd(ha.x, ha.y, globalDM), db = gd(hb.x, hb.y, globalDM);
     return (da < 0 ? 99999 : da) - (db < 0 ? 99999 : db);
   });
 
-  for (const sid of myAlive) {
+  for (const sid of alive) {
     const body = snakes.get(sid)!;
     const head = body[0];
-    const face = getFacing(body);
-    const tailKey = sk(body[body.length - 1].x, body[body.length - 1].y);
+    const face = facing(body);
 
-    const otherBodySet = new Set<string>();
+    const ob = new Set<string>();
     for (const [oid, obody] of snakes) {
       if (oid === sid) continue;
-      for (const p of obody) otherBodySet.add(sk(p.x, p.y));
+      const actual = moved.get(oid) || obody;
+      for (const p of actual) ob.add(sk(p.x, p.y));
     }
 
-    const selfBodySet = new Set<string>();
-    for (const p of body) selfBodySet.add(sk(p.x, p.y));
+    const localPsList = psList.filter(p => !claimed.has(sk(p.x, p.y)));
+    const dm = localPsList.length > 0 ? buildDM(localPsList) : globalDM;
 
-    let bestDir = '';
-    let bestScore = -Infinity;
+    let bestDir = '', bestScore = -Infinity;
 
-    for (const dirName of DIR_NAMES) {
-      if (face && dirName === OPPOSITE[face]) continue;
+    for (const dir of DN) {
+      if (face && dir === OPP[face]) continue;
 
-      const d = DIR_OFFSETS[dirName];
-      const nx = head.x + d.x;
-      const ny = head.y + d.y;
-      let score = 0;
+      let score = evaluate(body, dir, psSet, ob, dm, 0);
 
-      if (!inGrid(nx, ny)) {
-        const newBody: Pos[] = [{ x: nx, y: ny }];
-        for (let i = 0; i < body.length - 1; i++) newBody.push(body[i]);
-        const grav = simulateFall(newBody, psSet, otherBodySet);
-        if (!grav.alive) {
-          score = -90000;
-        } else {
-          score = -200;
-          score -= grav.fallDist * 10;
-          const gh = grav.body[0];
-          const dd = getDist(gh.x, gh.y, dm);
-          if (dd >= 0) score += Math.max(0, 200 - dd * 5);
-        }
-        if (score > bestScore) { bestScore = score; bestDir = dirName; }
-        continue;
-      }
-
-      if (walls[ny][nx]) {
-        score = body.length <= 3 ? -100000 : -50000;
-        if (score > bestScore) { bestScore = score; bestDir = dirName; }
-        continue;
-      }
-
+      const dd = DIRS[dir];
+      const nx = head.x + dd.x, ny = head.y + dd.y;
       const nk = sk(nx, ny);
-      const eating = psSet.has(nk);
-      const selfHit = eating
-        ? selfBodySet.has(nk)
-        : (selfBodySet.has(nk) && nk !== tailKey);
-      const oppHit = otherBodySet.has(nk);
 
-      if (selfHit || oppHit) {
-        score = body.length <= 3 ? -100000 : -50000;
-        if (!selfHit && oppHit) {
-          for (const oid of oppIds) {
-            const ob = snakes.get(oid);
-            if (ob && sk(ob[ob.length - 1].x, ob[ob.length - 1].y) === nk) {
-              score += 30000;
+      if (inG(nx, ny) && !psSet.has(nk)) {
+        for (const oid of oppIds) {
+          const oBody = snakes.get(oid);
+          if (!oBody) continue;
+          const oh = oBody[0];
+          for (const od of DN) {
+            if (oh.x + DIRS[od].x === nx && oh.y + DIRS[od].y === ny) {
+              score -= 50;
               break;
             }
           }
         }
-        if (score > bestScore) { bestScore = score; bestDir = dirName; }
-        continue;
       }
 
-      const newBody: Pos[] = [{ x: nx, y: ny }];
-      if (eating) {
-        for (const p of body) newBody.push(p);
-      } else {
-        for (let i = 0; i < body.length - 1; i++) newBody.push(body[i]);
+      if (inG(nx, ny) && claimed.has(nk) && psSet.has(nk)) {
+        score -= 400;
       }
 
-      const newPsSet = new Set(psSet);
-      if (eating) newPsSet.delete(nk);
-
-      const grav = simulateFall(newBody, newPsSet, otherBodySet);
-      if (!grav.alive) {
-        score = -90000;
-        if (score > bestScore) { bestScore = score; bestDir = dirName; }
-        continue;
-      }
-
-      if (eating) {
-        score += 1000;
-        if (claimedPS.has(nk)) score -= 200;
-      }
-
-      score -= grav.fallDist * 10;
-
-      const gh = grav.body[0];
-      const dd = getDist(gh.x, gh.y, dm);
-      if (dd >= 0) {
-        score += Math.max(0, 200 - dd * 5);
-      }
-
-      const nbKeys = new Set(newBody.map(p => sk(p.x, p.y)));
-      let mobility = 0;
-      for (const d2 of DIR_NAMES) {
-        if (d2 === OPPOSITE[dirName]) continue;
-        const mx = gh.x + DIR_OFFSETS[d2].x;
-        const my = gh.y + DIR_OFFSETS[d2].y;
-        if (inGrid(mx, my) && !walls[my][mx]) {
-          if (!nbKeys.has(sk(mx, my)) && !otherBodySet.has(sk(mx, my))) {
-            mobility++;
-          }
-        }
-      }
-      score += mobility * 8;
-
-      for (const oid of oppIds) {
-        const ob = snakes.get(oid);
-        if (!ob) continue;
-        const oh = ob[0];
-        for (const od of DIR_NAMES) {
-          if (oh.x + DIR_OFFSETS[od].x === nx && oh.y + DIR_OFFSETS[od].y === ny) {
-            score -= 40;
-            break;
-          }
-        }
-      }
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestDir = dirName;
-      }
+      if (score > bestScore) { bestScore = score; bestDir = dir; }
     }
 
     if (bestDir) {
-      commands.push(`${sid} ${bestDir}`);
-      const dd = DIR_OFFSETS[bestDir];
-      const tk = sk(head.x + dd.x, head.y + dd.y);
-      if (psSet.has(tk)) claimedPS.add(tk);
+      cmds.push(`${sid} ${bestDir}`);
+      const dd = DIRS[bestDir];
+      const nx = head.x + dd.x, ny = head.y + dd.y;
+      const tk = sk(nx, ny);
+
+      if (psSet.has(tk)) claimed.add(tk);
+
+      const eat = inG(nx, ny) && psSet.has(tk);
+      const nb = moveBody(body, nx, ny, eat);
+      const localPs = new Set(psSet);
+      if (eat) localPs.delete(tk);
+      const g = simFall(nb, localPs, ob);
+      if (g.ok) moved.set(sid, g.body);
     }
   }
 
-  console.log(commands.length > 0 ? commands.join(';') : 'WAIT');
+  console.log(cmds.length > 0 ? cmds.join(';') : 'WAIT');
 }
